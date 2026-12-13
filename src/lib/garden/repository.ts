@@ -23,12 +23,12 @@ function gardenEditor(entry: EditorEntry): EditorNote {
         publishedRevisionId: entry.publishedRevisionId, archivedAt: entry.archivedAt, draft: gardenRevision(entry.draft) };
 }
 
-function gardenSummary(entry: PublicEntrySummary): PublicNoteSummary {
+export function gardenSummary(entry: PublicEntrySummary): PublicNoteSummary {
     if (entry.kind !== "garden_note") throw new ContentError("NOT_FOUND", "Note not found");
     return { ...entry, maturity: entry.metadata.maturity };
 }
 
-function gardenNote(entry: PublicEntry): PublicNote {
+export function gardenNote(entry: PublicEntry): PublicNote {
     return { ...gardenSummary(entry), body: entry.body };
 }
 

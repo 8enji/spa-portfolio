@@ -15,6 +15,7 @@ import { GardenError } from "../src/lib/garden/errors";
 import { extractGardenLinks } from "../src/lib/garden/links";
 import type { DraftInput, EditorNote } from "../src/lib/garden/validation";
 import { ContentRepository } from "../src/lib/content/repository";
+import { PublishedContentReader } from "../src/lib/content/published";
 import { extractContentLinks } from "../src/lib/content/links";
 import type { DraftInput as ContentDraftInput, EditorEntry } from "../src/lib/content/validation";
 
@@ -91,8 +92,15 @@ before(async () => {
 }, { timeout: 30000 });
 
 afterEach(async () => {
-    await pool.query("DELETE FROM content.entries WHERE id = ANY($1::uuid[])", [[...ids]]);
-    await pool.query("DELETE FROM content.tags WHERE slug LIKE $1 AND NOT EXISTS (SELECT 1 FROM content.entry_tags WHERE tag_slug = content.tags.slug)", [`${prefix}-%`]);
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        await client.query("DELETE FROM content.entries WHERE id = ANY($1::uuid[])", [[...ids]]);
+        await client.query("DELETE FROM content.tags WHERE slug LIKE $1 AND NOT EXISTS (SELECT 1 FROM content.entry_tags WHERE tag_slug = content.tags.slug)", [`${prefix}-%`]);
+        await client.query("UPDATE content.publication_state SET generation = generation + 1 WHERE id = true");
+        await client.query("COMMIT");
+    } catch (error) { await client.query("ROLLBACK"); throw error; }
+    finally { client.release(); }
     ids.clear();
 });
 
@@ -214,6 +222,7 @@ test("a failed publish rolls back without changing the live revision, tags, link
 
     // Fail after the publishing transaction has deleted old tags/links and inserted new ones.
     const safeDraft = await garden.saveDraft(note.id, mockDraft("rollback-new", { tags: [`${prefix}-changed`] }), note.version);
+    const generation = await content.getPublicationGeneration();
     const triggerName = `reject_publish_${prefix.replaceAll("-", "_")}`;
     await pool.query(`CREATE FUNCTION garden.${triggerName}() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN IF NEW.slug = '${prefix}-rollback-new' THEN RAISE EXCEPTION 'test publish failure'; END IF; RETURN NEW; END; $$;
@@ -227,6 +236,20 @@ test("a failed publish rolls back without changing the live revision, tags, link
     assert.equal(await garden.getPublishedNote(`${prefix}-rollback-new`), null);
     assert.deepEqual((await garden.getBacklinks(occupied.slug)).map(value => value.id), [note.id]);
     assert.equal((await garden.listPublishedNotes({ tag: `${prefix}-changed` })).items.length, 0);
+    assert.equal(await content.getPublicationGeneration(), generation, "failed publication preserves the cache fence");
+
+    // Also fail after the generation increment itself, proving that both the
+    // completed public writes and their invalidation roll back together.
+    await pool.query(`CREATE FUNCTION garden.${triggerName}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'test invalidation failure'; END; $$;
+        CREATE TRIGGER ${triggerName} AFTER UPDATE ON content.publication_state FOR EACH ROW EXECUTE FUNCTION garden.${triggerName}()`);
+    try { await assert.rejects(garden.publishNote(note.id, safeDraft.version)); }
+    finally {
+        await pool.query(`DROP TRIGGER ${triggerName} ON content.publication_state; DROP FUNCTION garden.${triggerName}()`);
+    }
+    assert.equal(await content.getPublicationGeneration(), generation);
+    assert.deepEqual(await garden.getPublishedNote(note.slug), live);
+    assert.equal((await garden.getEditorNote(note.id)).version, safeDraft.version);
 });
 
 test("revisions are immutable, restorable, and cannot be attached to another note", async () => {
@@ -291,6 +314,101 @@ test("extracts real Markdown links, including references, while ignoring code an
     assert.deepEqual(extractGardenLinks(markdown), ["first", "second", "third"]);
 });
 
+test("two reader caches immediately observe aliases, links, tags, and visibility after separate repository writes", async () => {
+    let target = await create("cached-target");
+    const oldSlug = target.slug;
+    let source = await publish("cached-source", { body: `[target](/garden/${oldSlug})`, tags: [`${prefix}-cached`] });
+    const readers = [new PublishedContentReader(content), new PublishedContentReader(new ContentRepository(pool))];
+    for (const reader of readers) {
+        assert.equal(await reader.getDocument("garden_note", oldSlug), null);
+        assert.equal((await reader.getDocument("garden_note", source.slug))!.links[0].resolvedSlug, null);
+        await reader.getIndex({ kind: "garden_note", tag: `${prefix}-cached` });
+        await reader.listPublishedTags();
+    }
+    const beforeDraft = await content.getPublicationGeneration();
+    target = await garden.saveDraft(target.id, mockDraft("cached-target", { body: "Published target" }), target.version);
+    assert.equal(await content.getPublicationGeneration(), beforeDraft, "draft save retains published caches");
+    target = await garden.publishNote(target.id, target.version);
+    for (const reader of readers) {
+        assert.equal((await reader.getDocument("garden_note", oldSlug))!.backlinks[0].id, source.id);
+        assert.equal((await reader.getDocument("garden_note", source.slug))!.links[0].resolvedSlug, oldSlug);
+    }
+    target = await garden.saveDraft(target.id, mockDraft("cached-renamed", { body: "Renamed target" }), target.version);
+    target = await garden.publishNote(target.id, target.version);
+    for (const reader of readers) {
+        const alias = await reader.getDocument("garden_note", oldSlug);
+        assert.equal(alias!.redirect, true);
+        assert.equal(alias!.entry.slug, target.slug);
+        assert.equal((await reader.getDocument("garden_note", source.slug))!.links[0].resolvedSlug, target.slug);
+    }
+    source = await garden.unpublishNote(source.id, source.version);
+    for (const reader of readers) {
+        assert.deepEqual((await reader.getDocument("garden_note", target.slug))!.backlinks, []);
+        assert.deepEqual((await reader.getIndex({ tag: `${prefix}-cached` })).items, []);
+        assert.equal((await reader.listPublishedTags()).some(tag => tag.slug === `${prefix}-cached`), false);
+    }
+    target = await garden.archiveNote(target.id, target.version);
+    for (const reader of readers) assert.equal(await reader.getDocument("garden_note", oldSlug), null);
+    target = await garden.restoreNote(target.id, target.version);
+    for (const reader of readers) assert.equal((await reader.getDocument("garden_note", target.slug))!.entry.body, "Renamed target");
+    target = await garden.unpublishNote(target.id, target.version);
+    for (const reader of readers) assert.equal(await reader.getDocument("garden_note", target.slug), null);
+});
+
+test("real server pages render safe Markdown and refresh warmed content across all types without rebuilding", async () => {
+    for (const kind of ["garden_note", "blog_post", "music_review"] as const) {
+        const slug = `${prefix}-html-${kind.replaceAll("_", "-")}`;
+        const metadata = kind === "garden_note" ? { maturity: "seedling" as const } : kind === "blog_post" ? {} : { artist: "Test artist", album: "Test album", rating: 8 };
+        const draft = { kind, slug, title: `HTML ${kind}`, body: `**Server-rendered content**\n\n<script>window.badMarkdown=1</script>\n\n[bad](javascript:alert(1))\n\n| A | B |\n| - | - |\n| 1 | 2 |`, metadata } as ContentDraftInput;
+        let item = await createContent(draft);
+        const path = item.path;
+        assert.equal((await fetch(`${baseUrl}${path}`, { redirect: "manual" })).status, 404);
+        item = await content.publishEntry(item.id, item.version);
+        const response = await fetch(`${baseUrl}${path}`, { redirect: "manual" });
+        assert.equal(response.status, 200);
+        assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+        const html = await response.text();
+        assert.match(html, /<strong>Server-rendered content<\/strong>/);
+        assert.match(html, /<main[^>]+id="content"/);
+        assert.match(html, /<table>/);
+        assert.doesNotMatch(html, /<script>window\.badMarkdown/);
+        assert.doesNotMatch(html, /href="javascript:/i);
+        const index = path.slice(0, path.lastIndexOf("/"));
+        assert.match(await (await fetch(`${baseUrl}${index}`)).text(), new RegExp(`HTML ${kind}`));
+        assert.equal((await fetch(`${baseUrl}${index}?q=&tag=${kind === "garden_note" ? "&maturity=" : ""}`)).status, 200);
+        // Both HTML and API have now been warmed in the separate Next process.
+        assert.equal((await contentApi(`entries/${kind}/${slug}`)).status, 200);
+        item = await content.saveDraft(item.id, { ...draft, body: "Published replacement" } as ContentDraftInput, item.version);
+        item = await content.publishEntry(item.id, item.version);
+        assert.match(await (await fetch(`${baseUrl}${path}`)).text(), /Published replacement/);
+        item = await content.saveDraft(item.id, { ...draft, slug: `${slug}-renamed` } as ContentDraftInput, item.version);
+        item = await content.publishEntry(item.id, item.version);
+        const alias = await fetch(`${baseUrl}${path}`, { redirect: "manual" });
+        assert.equal(alias.status, 308);
+        assert.equal(alias.headers.get("location"), item.path);
+        item = await content.archiveEntry(item.id, item.version);
+        assert.equal((await fetch(`${baseUrl}${item.path}`)).status, 404);
+        item = await content.restoreEntry(item.id, item.version);
+        assert.equal((await fetch(`${baseUrl}${item.path}`)).status, 200);
+        item = await content.unpublishEntry(item.id, item.version);
+        assert.equal((await fetch(`${baseUrl}${item.path}`)).status, 404);
+    }
+});
+
+test("missing publication state fails closed and rolls back publication", async () => {
+    const item = await create("missing-state");
+    const generation = await content.getPublicationGeneration();
+    await pool.query("DELETE FROM content.publication_state WHERE id = true");
+    try {
+        await assert.rejects(content.getPublicationGeneration(), /unavailable/);
+        assert.equal((await api("notes")).status, 503);
+        await assert.rejects(garden.publishNote(item.id, item.version), /unavailable/);
+        assert.equal((await garden.getEditorNote(item.id)).publishedRevisionId, null);
+    } finally {
+        await pool.query("INSERT INTO content.publication_state(id, generation) VALUES (true, $1)", [generation]);
+    }
+});
+
 test("migration checksums detect drift without changing the recorded schema", async () => {
     const directory = await mkdtemp(join(tmpdir(), "garden-migration-e2e-"));
     try {
@@ -311,10 +429,10 @@ test("migration CLI is idempotent and a bad migration rolls back its DDL and his
     const table = `migration_rollback_${prefix.replaceAll("-", "_")}`;
     try {
         await copyMigrations(directory);
-        await writeFile(join(directory, "003_invalid.sql"), `CREATE TABLE garden.${table}(id integer); SELECT missing_column;`);
+        await writeFile(join(directory, "004_invalid.sql"), `CREATE TABLE garden.${table}(id integer); SELECT missing_column;`);
         await assert.rejects(migrateGarden(migrationPool, directory), { code: "42703" });
         assert.equal((await pool.query("SELECT to_regclass($1) AS name", [`garden.${table}`])).rows[0].name, null);
-        assert.equal((await pool.query("SELECT name FROM garden.schema_migrations WHERE name = '003_invalid.sql'")).rowCount, 0);
+        assert.equal((await pool.query("SELECT name FROM garden.schema_migrations WHERE name = '004_invalid.sql'")).rowCount, 0);
         assert.deepEqual(await migrateGarden(migrationPool), []);
     } finally { await rm(directory, { recursive: true, force: true }); }
 });
@@ -531,7 +649,7 @@ test("a populated original garden upgrades without losing IDs, revisions, dates,
             await client.query("COMMIT");
         } catch (error) { await client.query("ROLLBACK"); throw error; }
         finally { client.release(); }
-        assert.deepEqual(await migrateGarden(upgradePool), ["002_shared_content.sql"]);
+        assert.deepEqual(await migrateGarden(upgradePool), ["002_shared_content.sql", "003_publication_cache.sql"]);
         const legacy = new GardenRepository(upgradePool);
         const shared = new ContentRepository(upgradePool);
         const migrated = await shared.getEditorEntry(sourceId);
