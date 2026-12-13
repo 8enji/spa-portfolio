@@ -32,6 +32,19 @@ const withPath = <T extends { kind: EntryKind; slug: string }>(entry: T) => ({ .
 export class ContentRepository {
     constructor(private readonly pool: Pool) {}
 
+    async getPublicationGeneration(): Promise<string> {
+        const { rows } = await this.pool.query<{ generation: string }>(
+            "SELECT generation::text AS generation FROM content.publication_state WHERE id = true",
+        );
+        if (!rows[0] || !/^[1-9][0-9]*$/.test(rows[0].generation)) throw new Error("Publication state is unavailable");
+        return rows[0].generation;
+    }
+
+    private async invalidatePublished(client: PoolClient): Promise<void> {
+        const result = await client.query("UPDATE content.publication_state SET generation = generation + 1 WHERE id = true");
+        if (result.rowCount !== 1) throw new Error("Publication state is unavailable");
+    }
+
     private async transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
         const client = await this.pool.connect();
         try {
@@ -156,6 +169,7 @@ export class ContentRepository {
             await client.query(`UPDATE content.entries SET slug = $2, published_revision_id = $3,
                 first_published_at = coalesce(first_published_at, clock_timestamp()), last_published_at = clock_timestamp(),
                 updated_at = clock_timestamp(), version = version + 1 WHERE id = $1`, [id, draft.slug, entry.draft_revision_id]);
+            await this.invalidatePublished(client);
             return this.editorEntry(client, id);
         });
     }
@@ -167,6 +181,7 @@ export class ContentRepository {
             await client.query("DELETE FROM content.entry_tags WHERE entry_id = $1", [id]);
             await client.query(`UPDATE content.entries SET published_revision_id = NULL,
                 updated_at = clock_timestamp(), version = version + 1 WHERE id = $1`, [id]);
+            await this.invalidatePublished(client);
             return this.editorEntry(client, id);
         });
     }
@@ -184,6 +199,7 @@ export class ContentRepository {
             await this.lockEntry(client, id, expectedVersion, true);
             await client.query(`UPDATE content.entries SET archived_at = CASE WHEN $2 THEN clock_timestamp() ELSE NULL END,
                 updated_at = clock_timestamp(), version = version + 1 WHERE id = $1`, [id, archived]);
+            await this.invalidatePublished(client);
             return this.editorEntry(client, id);
         });
     }

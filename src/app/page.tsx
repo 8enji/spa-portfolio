@@ -52,7 +52,7 @@ export default async function Home() {
             {/* ─── Blog ─── */}
             <section className="blog fade-in">
                 <div className="section-label">Writing</div>
-                <p className="writing-placeholder">working on some stuff. soon.</p>
+                <nav className="content-nav" aria-label="Writing"><a href="/garden">Garden</a><a href="/blog">Blog</a><a href="/reviews/music">Music reviews</a></nav>
             </section>
 
             {/* ─── Listening ─── */}
