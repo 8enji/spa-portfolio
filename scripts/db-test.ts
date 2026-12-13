@@ -27,6 +27,9 @@ async function main() {
             throw new Error("TEST_DATABASE_URL must be separate from the application's database URLs");
         }
         if (parsed.hostname.includes("-pooler")) throw new Error("Use the direct, unpooled connection URL for the test database");
+        if (process.env.TEST_DATABASE_URL_POOLED && identity(process.env.TEST_DATABASE_URL_POOLED) !== identity(url)) {
+            throw new Error("TEST_DATABASE_URL_POOLED must point to the same isolated test database");
+        }
         const pool = new Pool({ connectionString: url, connectionTimeoutMillis: 1000, enableChannelBinding: true });
         try {
             for (let attempt = 0; ; attempt++) {

@@ -105,7 +105,7 @@ npm run test:db
 
 `test:db` builds the production app and starts an isolated Postgres 17 container on a random loopback port. It applies migrations, starts one production Next.js server, creates mock notes through the repository, and reads them through the real HTTP endpoints. The test container and fixtures are cleaned up afterwards. It does not seed the portfolio's application database.
 
-To test Neon, provide `TEST_DATABASE_URL` for a separate database whose name ends in `_test` or `_e2e` (for example, `garden_e2e`). Use its direct connection URL. The test runner refuses the application's configured URLs and only removes its own mock notes/tags; schema migrations remain applied. The test database account must own the schema because the suite also tests database constraints and transaction failure with a temporary trigger. Do not reuse this database for real content.
+To test Neon, provide `TEST_DATABASE_URL` for a separate database whose name ends in `_test` or `_e2e` (for example, `garden_e2e`). Use its direct connection URL. Optionally set `TEST_DATABASE_URL_POOLED` to the pooled URL for that same test database: migrations use the direct connection, while repository writes and the production HTTP server exercise Neon pooling. The test runner refuses the application's configured databases (including pooled/unpooled URL variants) and only removes its own mock notes/tags; schema migrations remain applied. The test database account must own the schema because the suite also tests database constraints and transaction failure with a temporary trigger. Do not reuse this database for real content.
 
 The suite covers:
 

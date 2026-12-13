@@ -17,7 +17,9 @@ import type { DraftInput, EditorNote } from "../src/lib/garden/validation";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl || !/_(test|e2e)$/.test(new URL(databaseUrl).pathname)) throw new Error("A dedicated TEST_DATABASE_URL is required");
-const pool = createGardenPool(databaseUrl);
+const runtimeDatabaseUrl = process.env.TEST_DATABASE_URL_POOLED ?? databaseUrl;
+const pool = createGardenPool(runtimeDatabaseUrl);
+const migrationPool = createGardenPool(databaseUrl);
 const garden = new GardenRepository(pool);
 const prefix = `e2e-${randomUUID().slice(0, 8)}`;
 const ids = new Set<string>();
@@ -45,9 +47,9 @@ const api = (path = "") => fetch(`${baseUrl}/api/garden/${path}`, { redirect: "m
 
 before(async () => {
     // Two deployment processes can safely attempt the same migrations.
-    const applied = await Promise.all([migrateGarden(pool), migrateGarden(pool)]);
+    const applied = await Promise.all([migrateGarden(migrationPool), migrateGarden(migrationPool)]);
     assert.ok(applied.flat().length <= 1);
-    assert.deepEqual(await migrateGarden(pool), []);
+    assert.deepEqual(await migrateGarden(migrationPool), []);
     const socket = createServer();
     await new Promise<void>(resolve => socket.listen(0, "127.0.0.1", resolve));
     const address = socket.address();
@@ -56,7 +58,7 @@ before(async () => {
     await new Promise<void>((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
     baseUrl = `http://127.0.0.1:${port}`;
     server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
-        env: { ...process.env, DATABASE_URL: databaseUrl, DATABASE_URL_UNPOOLED: undefined }, stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, DATABASE_URL: runtimeDatabaseUrl, DATABASE_URL_UNPOOLED: undefined }, stdio: ["ignore", "pipe", "pipe"],
     });
     // Do not print process output: a database error can contain credentials.
     server.stdout?.resume();
@@ -84,6 +86,7 @@ after(async () => {
         if (server.exitCode === null) server.kill("SIGKILL");
     }
     await pool.end();
+    await migrationPool.end();
 });
 
 test("publishes immediately through one running production server, with drafts hidden", async () => {
@@ -275,8 +278,8 @@ test("migration checksums detect drift without changing the recorded schema", as
     try {
         const original = await readFile("db/migrations/001_garden.sql", "utf8");
         await writeFile(join(directory, "001_garden.sql"), `${original}\n-- changed after application\n`);
-        await assert.rejects(migrateGarden(pool, directory), /has changed/);
-        assert.deepEqual(await migrateGarden(pool), []);
+        await assert.rejects(migrateGarden(migrationPool, directory), /has changed/);
+        assert.deepEqual(await migrateGarden(migrationPool), []);
     } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -290,9 +293,9 @@ test("migration CLI is idempotent and a bad migration rolls back its DDL and his
     try {
         await writeFile(join(directory, "001_garden.sql"), await readFile("db/migrations/001_garden.sql", "utf8"));
         await writeFile(join(directory, "002_invalid.sql"), `CREATE TABLE garden.${table}(id integer); SELECT missing_column;`);
-        await assert.rejects(migrateGarden(pool, directory), { code: "42703" });
+        await assert.rejects(migrateGarden(migrationPool, directory), { code: "42703" });
         assert.equal((await pool.query("SELECT to_regclass($1) AS name", [`garden.${table}`])).rows[0].name, null);
         assert.equal((await pool.query("SELECT name FROM garden.schema_migrations WHERE name = '002_invalid.sql'")).rowCount, 0);
-        assert.deepEqual(await migrateGarden(pool), []);
+        assert.deepEqual(await migrateGarden(migrationPool), []);
     } finally { await rm(directory, { recursive: true, force: true }); }
 });
