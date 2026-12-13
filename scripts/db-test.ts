@@ -40,7 +40,7 @@ async function main() {
                 }
             }
         } finally { await pool.end(); }
-        const child = spawn(process.execPath, ["--conditions=react-server", "--import", "tsx", "--test", "--test-concurrency=1", "tests/garden.e2e.test.ts"], {
+        const child = spawn(process.execPath, ["--conditions=react-server", "--import", "tsx", "--test", "--test-concurrency=1", "tests/content.e2e.test.ts"], {
             stdio: "inherit", env: { ...process.env, TEST_DATABASE_URL: url },
         });
         const code = await new Promise<number>((resolve, reject) => {

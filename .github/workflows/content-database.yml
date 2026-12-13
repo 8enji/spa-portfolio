@@ -1,4 +1,4 @@
-name: Garden database
+name: Content database
 
 on:
   pull_request:

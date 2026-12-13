@@ -8,8 +8,8 @@ here is my shot at a minimalistic single page application.
 
 side note: antigravity >>> 
 
-## Garden backend
+## Content backend
 
-The garden database layer uses Postgres with versioned Markdown notes, atomic publishing, search, tags, and backlinks. See [setup, API, and testing instructions](docs/garden-database.md).
+Garden notes, blog posts, and music reviews share a Postgres layer with versioned Markdown and metadata, atomic publishing, search, tags, and links across content types. See [setup, API, and testing instructions](docs/content-database.md).
 
 Use Node 24. Run `npm ci`, `npm run typecheck`, and `npm run test:db` (Docker required unless a dedicated `TEST_DATABASE_URL` is configured).
