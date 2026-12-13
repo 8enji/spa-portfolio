@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: garden
+      POSTGRES_DB: garden_dev
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.local}
+    ports:
+      - "127.0.0.1:${GARDEN_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - garden_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U garden -d garden_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  garden_postgres:
