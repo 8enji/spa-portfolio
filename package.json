@@ -6,22 +6,34 @@
         "dev": "next dev",
         "build": "next build",
         "start": "next start",
-        "typecheck": "next typegen && tsc --noEmit"
+        "typecheck": "next typegen && tsc --noEmit",
+        "db:migrate": "node --conditions=react-server --env-file-if-exists=.env.local --import tsx scripts/db-migrate.ts",
+        "test:db": "npm run build && node --env-file-if-exists=.env.local --import tsx scripts/db-test.ts"
     },
     "engines": {
         "node": "24.x"
     },
     "dependencies": {
         "@vercel/analytics": "^1.6.1",
+        "@vercel/functions": "^4.0.0",
         "next": "^16.5.1",
+        "pg": "^8.23.1",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
-        "server-only": "^0.0.1"
+        "remark-gfm": "^4.0.1",
+        "remark-parse": "^11.0.0",
+        "server-only": "^0.0.1",
+        "unified": "^11.0.5",
+        "unist-util-visit": "^5.2.0",
+        "zod": "^4.6.7"
     },
     "devDependencies": {
+        "@types/mdast": "^4.0.4",
         "@types/node": "^24.19.5",
+        "@types/pg": "^8.23.1",
         "@types/react": "^19.3.3",
         "@types/react-dom": "^19.3.0",
+        "tsx": "^4.23.16",
         "typescript": "^5.8.3"
     }
 }
