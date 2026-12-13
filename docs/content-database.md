@@ -8,6 +8,8 @@ Use Node 24 and run `npm ci`. Copy `.env.example` to `.env.local` and replace th
 
 For Neon, set `DATABASE_URL` to the pooled connection string and `DATABASE_URL_UNPOOLED` to its direct connection string. Preserve certificate verification; `sslmode=verify-full` explicitly verifies the server's identity. Configure a server-side `DATABASE_URL` secret in Vercel, using separate application and preview databases. Run `npm run db:migrate` against each database before deploying code that needs the new schema. Migrations run explicitly, not during requests or builds.
 
+The versioned `vercel.json` selects the Next.js framework and `.next` build output for each deployment, overriding older project presets that would treat the app as static files. It leaves the project's Git linkage and global settings unchanged. After deploying, verify that Vercel emitted server functions and that both a content page and `/api/content/entries` respond; a successful build alone does not prove the dynamic routes were deployed. The NAS's `next build` / `next start` workflow does not use this Vercel configuration.
+
 For local Postgres:
 
 ```sh
